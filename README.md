@@ -1,13 +1,17 @@
 # Teacher Assessment Agent
 
-An AI-powered agent that helps teachers create curriculum-aligned assessments using LangGraph, Groq, Qdrant, and MongoDB.
+An AI-powered backend that helps teachers create curriculum-aligned assessments using **LangGraph**, **LangChain**, **OpenAI**, **Qdrant**, and **MongoDB**.
 
 ## Features
 
 - **LO Discovery**: Find learning outcomes by domain, subdomain, code, or semantic search
 - **Content Retrieval**: Get relevant book content aligned with selected LOs
 - **Question Generation**: Create MCQ, short answer, true/false, and fill-in-blank questions
-- **Human-in-the-Loop**: Teacher approval required at every critical step
+- **Strict Human-in-the-Loop (HITL)**: Deterministic approval checkpoints with LangGraph interrupts
+- **Stage-based State Machine**: Explicit graph stages for discovery, retrieval, generation, review, and save
+- **Professional Conversational Handling**: Greeting/farewell/general question routing with state-aware responses
+- **Structured Output**: Pydantic-validated question generation output
+- **Startup Dependency Checks**: MongoDB and Qdrant connectivity checks logged at app startup
 - **Multiple APIs**: REST, SSE streaming, and WebSocket endpoints
 
 ## Architecture
@@ -18,29 +22,39 @@ An AI-powered agent that helps teachers create curriculum-aligned assessments us
 ├─────────────────────────────────────────────────────────────┤
 │  REST API      │    SSE Stream    │    WebSocket            │
 ├─────────────────────────────────────────────────────────────┤
-│                    LangGraph Agent                          │
-│  ┌──────────────────────────────────────────────────────┐  │
-│  │                  ReAct Agent (Groq)                   │  │
-│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────────┐ │  │
-│  │  │   LO    │ │ Content │ │ Memory  │ │  Assessment │ │  │
-│  │  │Discovery│ │Retrieval│ │  Tools  │ │    Tools    │ │  │
-│  │  └────┬────┘ └────┬────┘ └────┬────┘ └──────┬──────┘ │  │
-│  └───────┼──────────┼──────────┼───────────────┼────────┘  │
-└──────────┼──────────┼──────────┼───────────────┼────────────┘
-           │          │          │               │
-           ▼          ▼          ▼               ▼
-    ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐
-    │  Qdrant  │ │  Qdrant  │ │ MongoDB  │ │   Groq   │
-    │(LO embd.)│ │ (chunks) │ │(sessions)│ │   LLM    │
-    └──────────┘ └──────────┘ └──────────┘ └──────────┘
+│                LangGraph State Machine                      │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │ router -> stage_gate -> discovery/retrieval/...      │   │
+│  │   - lo_discovery_agent (+ LO tools loop)             │   │
+│  │   - lo_approval                                       │   │
+│  │   - chunk_retrieval / refine_chunks                  │   │
+│  │   - chunk_approval (interrupt)                       │   │
+│  │   - question_gen / question_approval (interrupt)     │   │
+│  │   - save_assessment (interrupt)                      │   │
+│  └──────────────────────────────────────────────────────┘   │
+└──────────────┬──────────────────────┬────────────────────────┘
+               ▼                      ▼
+        ┌─────────────┐         ┌─────────────┐
+        │   Qdrant    │         │   MongoDB   │
+        │ vectors/RAG │         │ sessions +  │
+        │             │         │ checkpoints │
+        └─────────────┘         └─────────────┘
 ```
+
+### Workflow Stages
+
+1. `discovery` - discover and present LO options  
+2. `retrieval` - retrieve/refine textbook chunks for selected LOs  
+3. `generation` - generate structured draft questions  
+4. `review` - human approval loop for chunks/questions  
+5. `save` - final approval and persistence  
 
 ## Quick Start
 
 ### Prerequisites
 
 - Docker and Docker Compose
-- Groq API key ([Get one here](https://console.groq.com/))
+- OpenAI API key
 
 ### 1. Setup Environment
 
@@ -50,7 +64,7 @@ cd teacher_agent
 # Copy environment template
 cp .env.example .env
 
-# Edit .env and add your GROQ_API_KEY
+# Edit .env and add your OPENAI_API_KEY
 ```
 
 ### 2. Start Services
@@ -117,14 +131,13 @@ ws.send(JSON.stringify({ type: 'message', content: 'Hello!' }));
 
 ## Human-in-the-Loop Workflow
 
-The agent follows a structured workflow with mandatory checkpoints:
+The graph enforces mandatory checkpoints with `interrupt()`:
 
-1. **LO Discovery** → Agent presents options → **Teacher selects LOs**
-2. **Content Retrieval** → Agent shows content → **Teacher approves**
-3. **Question Generation** → Agent creates questions → **Teacher reviews/edits**
-4. **Finalize** → Agent shows summary → **Teacher confirms save**
+1. **Chunk approval**: teacher approves/rejects retrieved source chunks  
+2. **Question approval**: teacher approves/revises generated questions  
+3. **Final save approval**: teacher confirms persistence to DB
 
-The agent will NOT proceed to the next stage without explicit teacher approval.
+The agent does not proceed past these stages without explicit teacher input.
 
 ## Project Structure
 
@@ -132,7 +145,7 @@ The agent will NOT proceed to the next stage without explicit teacher approval.
 teacher_agent/
 ├── app/
 │   ├── agent/
-│   │   ├── graph.py           # LangGraph agent with system prompt
+│   │   ├── graph.py           # LangGraph state-machine graph + HITL
 │   │   └── tools/             # All agent tools
 │   │       ├── lo_discovery.py
 │   │       ├── chunk_retrieval.py
@@ -145,11 +158,11 @@ teacher_agent/
 │   │       ├── chat_sse.py    # SSE endpoint
 │   │       └── websocket.py   # WebSocket endpoint
 │   ├── db/
-│   │   ├── mongodb.py         # MongoDB client
-│   │   └── qdrant.py          # Qdrant client
+│   │   ├── mongodb.py         # MongoDB client + startup health check
+│   │   └── qdrant.py          # Qdrant client + startup health check
 │   ├── services/
-│   │   ├── embeddings.py      # Sentence transformers
-│   │   └── llm.py             # Groq LLM
+│   │   ├── embeddings.py      # OpenAI embeddings
+│   │   └── llm.py             # OpenAI chat model
 │   └── config.py              # Settings
 ├── scripts/
 │   ├── index_los.py           # Index learning outcomes
@@ -196,8 +209,8 @@ python main.py
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| GROQ_API_KEY | Groq API key | Required |
-| GROQ_MODEL | Model to use | llama-3.3-70b-versatile |
+| OPENAI_API_KEY | OpenAI API key | Required |
+| OPENAI_MODEL | Chat model | gpt-4o-mini |
 | QDRANT_HOST | Qdrant host | localhost |
 | QDRANT_PORT | Qdrant port | 6333 |
 | MONGODB_URI | MongoDB connection string | mongodb://localhost:27017 |

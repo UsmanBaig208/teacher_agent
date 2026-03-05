@@ -82,7 +82,7 @@ class TeacherAgentGraph:
         "search_los_semantic",
         "get_full_curriculum",
     ]
-
+    
     def __init__(self):
         self._graph = None
         self._checkpointer = get_mongo_checkpointer()
@@ -666,7 +666,7 @@ class TeacherAgentGraph:
         if state.get("stage") == self.STAGE_REVIEW and state.get("review_target") == "questions":
             return "question_approval"
         return "save_assessment"
-
+    
     def _build_graph(self):
         builder = StateGraph(self.AgentState)
 
@@ -756,13 +756,13 @@ class TeacherAgentGraph:
         )
 
         return builder.compile(checkpointer=self._checkpointer)
-
+    
     @property
     def graph(self):
         if self._graph is None:
             self._graph = self._build_graph()
         return self._graph
-
+    
     async def chat(self, message: str, session_id: str, teacher_id: str) -> str:
         config = {"configurable": {"thread_id": session_id, "session_id": session_id, "teacher_id": teacher_id}}
         inputs = {"messages": [HumanMessage(content=message)]}
@@ -771,7 +771,7 @@ class TeacherAgentGraph:
                 result = await self.graph.ainvoke(Command(resume=message), config=config)
             else:
                 result = await self.graph.ainvoke(inputs, config=config)
-
+            
             interrupt_message = self._extract_interrupt_message(config)
             if not interrupt_message:
                 interrupt_message = self._fallback_interrupt_message(config)
@@ -784,7 +784,7 @@ class TeacherAgentGraph:
         except Exception as e:
             logger.error(f"Agent error: {e}", exc_info=True)
             raise
-
+    
     async def stream_chat(self, message: str, session_id: str, teacher_id: str):
         config = {"configurable": {"thread_id": session_id, "session_id": session_id, "teacher_id": teacher_id}}
         inputs = {"messages": [HumanMessage(content=message)]}
@@ -808,14 +808,14 @@ class TeacherAgentGraph:
         except Exception as e:
             logger.error(f"Stream error: {e}", exc_info=True)
             yield {"type": "error", "content": str(e)}
-
+    
     def get_history(self, session_id: str) -> list[dict]:
         try:
             config = {"configurable": {"thread_id": session_id}}
             state = self.graph.get_state(config)
             if not state or not state.values:
                 return []
-
+            
             history = []
             for msg in state.values.get("messages", []):
                 if isinstance(msg, HumanMessage):
