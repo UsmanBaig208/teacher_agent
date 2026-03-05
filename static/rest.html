@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>REST API Chat - Teacher Agent</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header class="header">
+            <a href="/" class="logo">
+                <div class="logo-icon">📚</div>
+                <div class="logo-text">Teacher<span>Agent</span></div>
+            </a>
+            <nav class="nav-links">
+                <a href="/" class="nav-link">Home</a>
+                <a href="/rest" class="nav-link active">REST API</a>
+                <a href="/sse" class="nav-link">SSE Stream</a>
+                <a href="/ws" class="nav-link">WebSocket</a>
+            </nav>
+            <div class="status-badge">
+                <span class="status-dot connected"></span>
+                <span>REST API</span>
+            </div>
+        </header>
+
+        <!-- Chat Container -->
+        <div class="chat-container">
+            <!-- Session Info -->
+            <div class="session-info">
+                <span class="session-id">Session: <code id="session-id">generating...</code></span>
+                <button class="clear-btn" onclick="clearChat()">Clear Chat</button>
+            </div>
+
+            <!-- Messages Area -->
+            <div class="messages-area" id="messages-area">
+                <div class="welcome-message">
+                    <h2>👋 Welcome to REST API Chat</h2>
+                    <p>This endpoint sends your message and waits for the complete response.</p>
+                    <div class="quick-actions">
+                        <button class="quick-action" onclick="sendQuickMessage('Hello!')">Say Hello</button>
+                        <button class="quick-action" onclick="sendQuickMessage('I want to create an assessment for Matter and Energy')">Create Assessment</button>
+                        <button class="quick-action" onclick="sendQuickMessage('Show me all learning outcomes')">Browse LOs</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Input Area -->
+            <div class="input-area">
+                <div class="input-wrapper">
+                    <textarea 
+                        id="message-input" 
+                        placeholder="Type your message... (Press Enter to send, Shift+Enter for new line)"
+                        rows="1"
+                    ></textarea>
+                </div>
+                <button class="send-btn" id="send-btn" onclick="sendMessage()">
+                    <span>Send</span>
+                    <span>→</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <p>POST /api/answer • Synchronous Request-Response</p>
+        </footer>
+    </div>
+
+    <script>
+        // Generate unique session ID
+        let sessionId = 'rest_' + Math.random().toString(36).substring(2, 15);
+        document.getElementById('session-id').textContent = sessionId;
+
+        const messagesArea = document.getElementById('messages-area');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        let isProcessing = false;
+
+        // Auto-resize textarea
+        messageInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = Math.min(this.scrollHeight, 150) + 'px';
+        });
+
+        // Handle Enter key
+        messageInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        function sendQuickMessage(text) {
+            messageInput.value = text;
+            sendMessage();
+        }
+
+        function clearChat() {
+            sessionId = 'rest_' + Math.random().toString(36).substring(2, 15);
+            document.getElementById('session-id').textContent = sessionId;
+            messagesArea.innerHTML = `
+                <div class="welcome-message">
+                    <h2>👋 Chat Cleared</h2>
+                    <p>Starting a new session. How can I help you create an assessment?</p>
+                    <div class="quick-actions">
+                        <button class="quick-action" onclick="sendQuickMessage('Hello!')">Say Hello</button>
+                        <button class="quick-action" onclick="sendQuickMessage('I want to create an assessment for Matter and Energy')">Create Assessment</button>
+                        <button class="quick-action" onclick="sendQuickMessage('Show me all learning outcomes')">Browse LOs</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function addMessage(content, role) {
+            // Remove welcome message if exists
+            const welcome = messagesArea.querySelector('.welcome-message');
+            if (welcome) welcome.remove();
+
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${role}`;
+            
+            const avatar = document.createElement('div');
+            avatar.className = 'message-avatar';
+            avatar.textContent = role === 'user' ? '👤' : '🤖';
+            
+            const contentDiv = document.createElement('div');
+            contentDiv.className = 'message-content';
+            contentDiv.innerHTML = formatMessage(content);
+            
+            messageDiv.appendChild(avatar);
+            messageDiv.appendChild(contentDiv);
+            messagesArea.appendChild(messageDiv);
+            messagesArea.scrollTop = messagesArea.scrollHeight;
+            
+            return messageDiv;
+        }
+
+        function addLoadingIndicator() {
+            const loadingDiv = document.createElement('div');
+            loadingDiv.className = 'message assistant';
+            loadingDiv.id = 'loading-indicator';
+            loadingDiv.innerHTML = `
+                <div class="message-avatar">🤖</div>
+                <div class="message-content">
+                    <div class="typing-indicator">
+                        <span></span><span></span><span></span>
+                    </div>
+                </div>
+            `;
+            messagesArea.appendChild(loadingDiv);
+            messagesArea.scrollTop = messagesArea.scrollHeight;
+        }
+
+        function removeLoadingIndicator() {
+            const loading = document.getElementById('loading-indicator');
+            if (loading) loading.remove();
+        }
+
+        function formatMessage(text) {
+            // Convert markdown-like syntax to HTML
+            let formatted = text
+                // Code blocks
+                .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
+                // Inline code
+                .replace(/`([^`]+)`/g, '<code>$1</code>')
+                // Bold
+                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+                // Italic
+                .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+                // Lists
+                .replace(/^[-•]\s+(.+)$/gm, '<li>$1</li>')
+                // Paragraphs
+                .replace(/\n\n/g, '</p><p>')
+                .replace(/\n/g, '<br>');
+            
+            // Wrap lists
+            formatted = formatted.replace(/(<li>.*<\/li>)+/g, '<ul>$&</ul>');
+            
+            return `<p>${formatted}</p>`;
+        }
+
+        async function sendMessage() {
+            const message = messageInput.value.trim();
+            if (!message || isProcessing) return;
+
+            isProcessing = true;
+            sendBtn.disabled = true;
+            messageInput.value = '';
+            messageInput.style.height = 'auto';
+
+            // Add user message
+            addMessage(message, 'user');
+            
+            // Add loading indicator
+            addLoadingIndicator();
+
+            try {
+                const response = await fetch('/api/answer', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        message: message,
+                        session_id: sessionId
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                
+                removeLoadingIndicator();
+                addMessage(data.response, 'assistant');
+
+            } catch (error) {
+                removeLoadingIndicator();
+                addMessage(`Error: ${error.message}. Please try again.`, 'assistant');
+            } finally {
+                isProcessing = false;
+                sendBtn.disabled = false;
+                messageInput.focus();
+            }
+        }
+
+        // Focus input on load
+        messageInput.focus();
+    </script>
+</body>
+</html>

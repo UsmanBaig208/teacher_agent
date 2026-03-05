@@ -1,0 +1,76 @@
+version: '3.8'
+
+services:
+  # MongoDB for storing sessions, LOs, and assessments
+  mongodb:
+    image: mongo:7
+    container_name: teacher_agent_mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: teacher_agent
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - teacher_agent_network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Qdrant for vector storage
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: teacher_agent_qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - teacher_agent_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Teacher Agent Application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: teacher_agent_app
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - MONGODB_URI=mongodb://mongodb:27017
+      - MONGODB_DB=teacher_agent
+      - DEMO_TEACHER_ID=${DEMO_TEACHER_ID:-demo_teacher_001}
+      - DEBUG=false
+    volumes:
+      # Mount data files for indexing
+      - ../chunks.json:/app/data/chunks.json:ro
+      - ../LO.csv:/app/data/LO.csv:ro
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    networks:
+      - teacher_agent_network
+
+networks:
+  teacher_agent_network:
+    driver: bridge
+
+volumes:
+  mongodb_data:
+  qdrant_data:

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Teacher Assessment Agent</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header class="header">
+            <a href="/" class="logo">
+                <div class="logo-icon">📚</div>
+                <div class="logo-text">Teacher<span>Agent</span></div>
+            </a>
+            <nav class="nav-links">
+                <a href="/" class="nav-link active">Home</a>
+                <a href="/rest" class="nav-link">REST API</a>
+                <a href="/sse" class="nav-link">SSE Stream</a>
+                <a href="/ws" class="nav-link">WebSocket</a>
+            </nav>
+        </header>
+
+        <!-- Landing Content -->
+        <main class="landing-container">
+            <div class="landing-hero">
+                <h1>AI-Powered Assessment Creation</h1>
+                <p>Create curriculum-aligned assessments with ease. Choose your preferred API method below to start chatting with the Teacher Agent.</p>
+            </div>
+
+            <div class="api-cards">
+                <!-- REST API Card -->
+                <a href="/rest" class="api-card">
+                    <div class="api-card-icon">🔄</div>
+                    <h3>REST API</h3>
+                    <p>Traditional request-response pattern. Send a message, wait for complete response.</p>
+                    <div class="api-card-features">
+                        <span class="feature-tag">Simple</span>
+                        <span class="feature-tag">Synchronous</span>
+                        <span class="feature-tag">Full Response</span>
+                    </div>
+                </a>
+
+                <!-- SSE Card -->
+                <a href="/sse" class="api-card">
+                    <div class="api-card-icon">📡</div>
+                    <h3>Server-Sent Events</h3>
+                    <p>Real-time streaming responses. See the AI thinking as it generates content.</p>
+                    <div class="api-card-features">
+                        <span class="feature-tag">Streaming</span>
+                        <span class="feature-tag">Real-time</span>
+                        <span class="feature-tag">Tool Events</span>
+                    </div>
+                </a>
+
+                <!-- WebSocket Card -->
+                <a href="/ws" class="api-card">
+                    <div class="api-card-icon">⚡</div>
+                    <h3>WebSocket</h3>
+                    <p>Bidirectional communication. Fastest and most interactive experience.</p>
+                    <div class="api-card-features">
+                        <span class="feature-tag">Bidirectional</span>
+                        <span class="feature-tag">Low Latency</span>
+                        <span class="feature-tag">Persistent</span>
+                    </div>
+                </a>
+            </div>
+        </main>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <p>Teacher Assessment Agent • Powered by LangGraph & Groq</p>
+        </footer>
+    </div>
+</body>
+</html>

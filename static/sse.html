@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SSE Stream Chat - Teacher Agent</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header class="header">
+            <a href="/" class="logo">
+                <div class="logo-icon">📚</div>
+                <div class="logo-text">Teacher<span>Agent</span></div>
+            </a>
+            <nav class="nav-links">
+                <a href="/" class="nav-link">Home</a>
+                <a href="/rest" class="nav-link">REST API</a>
+                <a href="/sse" class="nav-link active">SSE Stream</a>
+                <a href="/ws" class="nav-link">WebSocket</a>
+            </nav>
+            <div class="status-badge">
+                <span class="status-dot" id="status-dot"></span>
+                <span id="status-text">Ready</span>
+            </div>
+        </header>
+
+        <!-- Chat Container -->
+        <div class="chat-container">
+            <!-- Session Info -->
+            <div class="session-info">
+                <span class="session-id">Session: <code id="session-id">generating...</code></span>
+                <button class="clear-btn" onclick="clearChat()">Clear Chat</button>
+            </div>
+
+            <!-- Messages Area -->
+            <div class="messages-area" id="messages-area">
+                <div class="welcome-message">
+                    <h2>📡 Welcome to SSE Streaming Chat</h2>
+                    <p>Watch responses stream in real-time. You'll see tool calls as they happen!</p>
+                    <div class="quick-actions">
+                        <button class="quick-action" onclick="sendQuickMessage('Hello!')">Say Hello</button>
+                        <button class="quick-action" onclick="sendQuickMessage('I want to create an assessment for Matter and Energy')">Create Assessment</button>
+                        <button class="quick-action" onclick="sendQuickMessage('Search for learning outcomes about forces')">Search LOs</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Input Area -->
+            <div class="input-area">
+                <div class="input-wrapper">
+                    <textarea 
+                        id="message-input" 
+                        placeholder="Type your message... (Press Enter to send, Shift+Enter for new line)"
+                        rows="1"
+                    ></textarea>
+                </div>
+                <button class="send-btn" id="send-btn" onclick="sendMessage()">
+                    <span>Send</span>
+                    <span>→</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <p>GET /api/answer/stream • Server-Sent Events</p>
+        </footer>
+    </div>
+
+    <script>
+        // Generate unique session ID
+        let sessionId = 'sse_' + Math.random().toString(36).substring(2, 15);
+        document.getElementById('session-id').textContent = sessionId;
+
+        const messagesArea = document.getElementById('messages-area');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('status-text');
+        
+        let isProcessing = false;
+        let currentEventSource = null;
+        let currentMessageDiv = null;
+        let currentContent = '';
+
+        // Auto-resize textarea
+        messageInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = Math.min(this.scrollHeight, 150) + 'px';
+        });
+
+        // Handle Enter key
+        messageInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        function updateStatus(status, text) {
+            statusDot.className = 'status-dot ' + status;
+            statusText.textContent = text;
+        }
+
+        function sendQuickMessage(text) {
+            messageInput.value = text;
+            sendMessage();
+        }
+
+        function clearChat() {
+            if (currentEventSource) {
+                currentEventSource.close();
+                currentEventSource = null;
+            }
+            sessionId = 'sse_' + Math.random().toString(36).substring(2, 15);
+            document.getElementById('session-id').textContent = sessionId;
+            updateStatus('', 'Ready');
+            messagesArea.innerHTML = `
+                <div class="welcome-message">
+                    <h2>📡 Chat Cleared</h2>
+                    <p>Starting a new session with SSE streaming.</p>
+                    <div class="quick-actions">
+                        <button class="quick-action" onclick="sendQuickMessage('Hello!')">Say Hello</button>
+                        <button class="quick-action" onclick="sendQuickMessage('I want to create an assessment for Matter and Energy')">Create Assessment</button>
+                        <button class="quick-action" onclick="sendQuickMessage('Search for learning outcomes about forces')">Search LOs</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function addMessage(content, role, streaming = false) {
+            // Remove welcome message if exists
+            const welcome = messagesArea.querySelector('.welcome-message');
+            if (welcome) welcome.remove();
+
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${role}`;
+            
+            const avatar = document.createElement('div');
+            avatar.className = 'message-avatar';
+            avatar.textContent = role === 'user' ? '👤' : '🤖';
+            
+            const contentDiv = document.createElement('div');
+            contentDiv.className = 'message-content';
+            contentDiv.innerHTML = streaming ? '<p></p>' : formatMessage(content);
+            
+            messageDiv.appendChild(avatar);
+            messageDiv.appendChild(contentDiv);
+            messagesArea.appendChild(messageDiv);
+            messagesArea.scrollTop = messagesArea.scrollHeight;
+            
+            return messageDiv;
+        }
+
+        function addToolIndicator(toolName) {
+            const indicatorDiv = document.createElement('div');
+            indicatorDiv.className = 'tool-indicator';
+            indicatorDiv.id = 'tool-' + toolName.replace(/[^a-zA-Z0-9]/g, '_');
+            indicatorDiv.innerHTML = `
+                <div class="spinner"></div>
+                <span>Using tool: <strong>${toolName}</strong></span>
+            `;
+            messagesArea.appendChild(indicatorDiv);
+            messagesArea.scrollTop = messagesArea.scrollHeight;
+        }
+
+        function removeToolIndicator(toolName) {
+            const indicator = document.getElementById('tool-' + toolName.replace(/[^a-zA-Z0-9]/g, '_'));
+            if (indicator) indicator.remove();
+        }
+
+        function formatMessage(text) {
+            let formatted = text
+                .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
+                .replace(/`([^`]+)`/g, '<code>$1</code>')
+                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+                .replace(/^[-•]\s+(.+)$/gm, '<li>$1</li>')
+                .replace(/\n\n/g, '</p><p>')
+                .replace(/\n/g, '<br>');
+            
+            formatted = formatted.replace(/(<li>.*<\/li>)+/g, '<ul>$&</ul>');
+            return `<p>${formatted}</p>`;
+        }
+
+        function updateStreamingContent(messageDiv, content) {
+            const contentDiv = messageDiv.querySelector('.message-content');
+            contentDiv.innerHTML = formatMessage(content);
+            messagesArea.scrollTop = messagesArea.scrollHeight;
+        }
+
+        async function sendMessage() {
+            const message = messageInput.value.trim();
+            if (!message || isProcessing) return;
+
+            isProcessing = true;
+            sendBtn.disabled = true;
+            messageInput.value = '';
+            messageInput.style.height = 'auto';
+
+            // Add user message
+            addMessage(message, 'user');
+            
+            // Create streaming message element
+            currentMessageDiv = addMessage('', 'assistant', true);
+            currentContent = '';
+            
+            updateStatus('connecting', 'Connecting...');
+
+            try {
+                // Build SSE URL
+                const url = `/api/answer/stream?message=${encodeURIComponent(message)}&session_id=${encodeURIComponent(sessionId)}`;
+                
+                currentEventSource = new EventSource(url);
+                
+                currentEventSource.addEventListener('session', (e) => {
+                    const data = JSON.parse(e.data);
+                    sessionId = data.session_id;
+                    document.getElementById('session-id').textContent = sessionId;
+                    updateStatus('connected', 'Streaming...');
+                });
+
+                currentEventSource.addEventListener('content', (e) => {
+                    const data = JSON.parse(e.data);
+                    currentContent += data.text;
+                    updateStreamingContent(currentMessageDiv, currentContent);
+                });
+
+                currentEventSource.addEventListener('tool_start', (e) => {
+                    const data = JSON.parse(e.data);
+                    addToolIndicator(data.tool);
+                    updateStatus('connected', `Using: ${data.tool}`);
+                });
+
+                currentEventSource.addEventListener('tool_end', (e) => {
+                    const data = JSON.parse(e.data);
+                    removeToolIndicator(data.tool);
+                    updateStatus('connected', 'Streaming...');
+                });
+
+                currentEventSource.addEventListener('error', (e) => {
+                    if (e.data) {
+                        const data = JSON.parse(e.data);
+                        currentContent += `\n\nError: ${data.error}`;
+                        updateStreamingContent(currentMessageDiv, currentContent);
+                    }
+                    updateStatus('error', 'Error');
+                });
+
+                currentEventSource.addEventListener('done', (e) => {
+                    currentEventSource.close();
+                    currentEventSource = null;
+                    currentMessageDiv = null;
+                    isProcessing = false;
+                    sendBtn.disabled = false;
+                    messageInput.focus();
+                    updateStatus('connected', 'Ready');
+                });
+
+                currentEventSource.onerror = (error) => {
+                    console.error('SSE Error:', error);
+                    if (currentEventSource.readyState === EventSource.CLOSED) {
+                        updateStatus('error', 'Disconnected');
+                        isProcessing = false;
+                        sendBtn.disabled = false;
+                    }
+                };
+
+            } catch (error) {
+                updateStatus('error', 'Error');
+                currentContent += `\n\nError: ${error.message}`;
+                updateStreamingContent(currentMessageDiv, currentContent);
+                isProcessing = false;
+                sendBtn.disabled = false;
+                messageInput.focus();
+            }
+        }
+
+        // Focus input on load
+        messageInput.focus();
+    </script>
+</body>
+</html>
