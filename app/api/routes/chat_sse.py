@@ -2,9 +2,8 @@
 SSE (Server-Sent Events) Chat Endpoint.
 Streaming responses for real-time updates.
 """
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Query
 from sse_starlette.sse import EventSourceResponse
-from pydantic import BaseModel
 import json
 import uuid
 import logging
@@ -108,7 +107,6 @@ async def generate_sse_events(
 async def chat_stream(
     message: str = Query(..., min_length=1, max_length=5000, description="User message"),
     session_id: str = Query(None, description="Session ID (auto-generated if not provided)"),
-    teacher_id: str = Query(None, description="Teacher ID (uses demo ID if not provided)"),
 ):
     """
     Stream chat responses using Server-Sent Events (SSE).
@@ -148,7 +146,7 @@ async def chat_stream(
     before making another request.
     """
     session_id = session_id or str(uuid.uuid4())
-    teacher_id = teacher_id or settings.DEMO_TEACHER_ID
+    teacher_id = settings.DEMO_TEACHER_ID
     
     logger.info(f"SSE chat request - session: {session_id}, teacher: {teacher_id}")
     

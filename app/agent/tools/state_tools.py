@@ -348,3 +348,71 @@ async def clear_session(config: RunnableConfig) -> dict:
             "error": str(e),
             "message": "Failed to clear session."
         }
+
+
+@tool
+async def get_generation_context(config: RunnableConfig) -> dict:
+    """
+    Get everything needed for question generation in one call.
+
+    Returns the selected LO codes and approved chunk texts (pre-formatted
+    with page annotations) from the current session.  Call this BEFORE
+    generate_questions so you have the correct `learning_outcomes` and
+    `chunks` parameters.
+
+    Returns:
+        Dict with lo_codes (list[str]) and chunk_texts (list[str])
+    """
+    try:
+        from app.db.mongodb import mongodb_service
+
+        teacher_id, session_id = _get_identifiers(config)
+        session = await mongodb_service.get_session(session_id, teacher_id)
+
+        if not session:
+            return {
+                "success": False,
+                "message": "No active session found. Please select LOs and approve chunks first.",
+            }
+
+        lo_codes = session.get("selected_los", [])
+        approved = session.get("approved_chunks", [])
+
+        if not approved:
+            return {
+                "success": False,
+                "message": "No approved chunks in this session. Please approve chunks first.",
+                "lo_codes": lo_codes,
+            }
+
+        # Format each chunk with page annotation (same logic as the old graph).
+        chunk_texts: list[str] = []
+        for c in approved:
+            content = (c.get("content") or "").strip()
+            if not content:
+                continue
+            page_start = c.get("page_start")
+            page_end = c.get("page_end")
+            if page_start and page_end and str(page_start) != str(page_end):
+                annotation = f"[Source: Pages {page_start}\u2013{page_end}]"
+            elif page_start:
+                annotation = f"[Source: Page {page_start}]"
+            else:
+                annotation = ""
+            chunk_texts.append(f"{annotation}\n{content}" if annotation else content)
+
+        return {
+            "success": True,
+            "lo_codes": lo_codes,
+            "chunk_texts": chunk_texts,
+            "lo_count": len(lo_codes),
+            "chunk_count": len(chunk_texts),
+        }
+
+    except Exception as e:
+        logger.error(f"Error in get_generation_context: {e}")
+        return {
+            "success": False,
+            "error": str(e),
+            "message": "Failed to load generation context.",
+        }

@@ -2,7 +2,7 @@
 REST Chat Endpoint.
 Standard request/response for chat interactions.
 """
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Optional
 import uuid
@@ -19,7 +19,6 @@ class ChatRequest(BaseModel):
     """Request model for chat endpoint."""
     message: str = Field(..., min_length=1, max_length=5000, description="User message")
     session_id: Optional[str] = Field(None, description="Session ID (auto-generated if not provided)")
-    teacher_id: Optional[str] = Field(None, description="Teacher ID (uses demo ID if not provided)")
 
 
 class ChatResponse(BaseModel):
@@ -54,7 +53,7 @@ async def chat(request: ChatRequest):
     try:
         # Generate or use provided session ID
         session_id = request.session_id or str(uuid.uuid4())
-        teacher_id = request.teacher_id or settings.DEMO_TEACHER_ID
+        teacher_id = settings.DEMO_TEACHER_ID
         
         logger.info(f"Chat request - session: {session_id}, teacher: {teacher_id}")
         

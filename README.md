@@ -1,37 +1,48 @@
 # Teacher Assessment Agent
 
-An AI-powered backend that helps teachers create curriculum-aligned assessments using **LangGraph**, **LangChain**, **OpenAI**, **Qdrant**, and **MongoDB**.
+An AI-powered backend that helps teachers create curriculum-aligned assessments using a **multi-agent orchestrated architecture** built with **LangGraph**, **LangChain**, **OpenAI**, **Qdrant**, and **MongoDB**.
 
 ## Features
 
+- **Multi-Agent Architecture**: 4 specialized agents orchestrated by a LangGraph StateGraph
 - **LO Discovery**: Find learning outcomes by domain, subdomain, code, or semantic search
-- **Content Retrieval**: Get relevant book content aligned with selected LOs
-- **Question Generation**: Create MCQ, short answer, true/false, and fill-in-blank questions
-- **Strict Human-in-the-Loop (HITL)**: Deterministic approval checkpoints with LangGraph interrupts
-- **Stage-based State Machine**: Explicit graph stages for discovery, retrieval, generation, review, and save
-- **Professional Conversational Handling**: Greeting/farewell/general question routing with state-aware responses
-- **Structured Output**: Pydantic-validated question generation output
-- **Startup Dependency Checks**: MongoDB and Qdrant connectivity checks logged at app startup
+- **Content Retrieval**: Get relevant book content aligned with selected LOs from Qdrant
+- **Question Generation**: Create MCQ, short answer, true/false, and fill-in-blank questions grounded in textbook content
+- **Strict Human-in-the-Loop (HITL)**: Teacher approval required at every critical checkpoint
+- **Cost-Efficient Routing**: Greetings/farewells use a tiny prompt (~150 tokens) instead of the full agent
+- **Session-Aware**: MongoDB-backed sessions track stage progression across conversation turns
+- **Structured Output**: Pydantic-validated question generation with per-LO distribution
 - **Multiple APIs**: REST, SSE streaming, and WebSocket endpoints
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      FastAPI Server                         │
-├─────────────────────────────────────────────────────────────┤
-│  REST API      │    SSE Stream    │    WebSocket            │
-├─────────────────────────────────────────────────────────────┤
-│                LangGraph State Machine                      │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │ router -> stage_gate -> discovery/retrieval/...      │   │
-│  │   - lo_discovery_agent (+ LO tools loop)             │   │
-│  │   - lo_approval                                       │   │
-│  │   - chunk_retrieval / refine_chunks                  │   │
-│  │   - chunk_approval (interrupt)                       │   │
-│  │   - question_gen / question_approval (interrupt)     │   │
-│  │   - save_assessment (interrupt)                      │   │
-│  └──────────────────────────────────────────────────────┘   │
+User Message
+    │
+    ▼
+┌──────────────────────────────────────────────────────────────┐
+│                      FastAPI Server                           │
+├──────────────────────────────────────────────────────────────┤
+│  REST API         │    SSE Stream       │    WebSocket        │
+├──────────────────────────────────────────────────────────────┤
+│              LangGraph Orchestrator (StateGraph)              │
+│                                                               │
+│  ┌─────────┐                                                  │
+│  │ ROUTER  │─── intent classifier + session stage ──┐         │
+│  └─────────┘                                        │         │
+│       │                                             │         │
+│       ├─ greeting ──► 🤝 Greeting Node              │         │
+│       │                  (no tools, ~150 token prompt)         │
+│       │                                             │         │
+│       ├─ discovery ─► 🔍 Discovery Agent            │         │
+│       │                  (11 tools: LO search + memory)       │
+│       │                                             │         │
+│       ├─ content ───► 📚 Content Agent              │         │
+│       │                  (6 tools: chunk retrieval)  │         │
+│       │                                             │         │
+│       └─ assessment ► 📝 Assessment Agent           │         │
+│                          (7 tools: generation + save)│         │
+│                                                               │
 └──────────────┬──────────────────────┬────────────────────────┘
                ▼                      ▼
         ┌─────────────┐         ┌─────────────┐
@@ -41,51 +52,41 @@ An AI-powered backend that helps teachers create curriculum-aligned assessments 
         └─────────────┘         └─────────────┘
 ```
 
+### Agent Responsibilities
+
+| Agent | Stage | Tools | Prompt Size |
+|-------|-------|-------|-------------|
+| 🤝 **Greeting** | — | `get_session_state` (optional) | ~150 tokens |
+| 🔍 **Discovery** | Stage 1 | LO search (5) + memory (3) + `save_selected_los` + state (2) | ~400 tokens |
+| 📚 **Content** | Stage 2 | Chunk retrieval (3) + `save_approved_chunks` + state (2) | ~350 tokens |
+| 📝 **Assessment** | Stage 3–4 | Generation (4) + `save_final_assessment` + state (2) | ~450 tokens |
+
 ### Workflow Stages
 
-1. `discovery` - discover and present LO options  
-2. `retrieval` - retrieve/refine textbook chunks for selected LOs  
-3. `generation` - generate structured draft questions  
-4. `review` - human approval loop for chunks/questions  
-5. `save` - final approval and persistence  
+1. **Discovery** — Teacher describes a topic → agent searches LOs → teacher selects LO codes
+2. **Content Retrieval** — Agent retrieves textbook chunks from Qdrant → teacher approves/rejects
+3. **Question Generation** — Agent generates grounded questions → teacher approves/edits
+4. **Save** — Teacher confirms → assessment saved to MongoDB + Qdrant
 
-## Quick Start
+### Stage Management
 
-### Prerequisites
+Stage transitions happen inside tools and are persisted in MongoDB:
 
-- Docker and Docker Compose
-- OpenAI API key
+| Tool Call | Sets Stage To | Next Turn Routes To |
+|-----------|--------------|---------------------|
+| `save_selected_los` | `los_selected` | Content Agent |
+| `save_approved_chunks` | `chunks_approved` | Assessment Agent |
+| `save_final_assessment` | `completed` | Assessment Agent |
+| `clear_session` | `new` | Discovery Agent |
 
-### 1. Setup Environment
-
-```bash
-cd teacher_agent
-
-# Copy environment template
-cp .env.example .env
-
-# Edit .env and add your OPENAI_API_KEY
-```
-
-### 2. Start Services
-
-```bash
-# Start MongoDB, Qdrant, and the app
-docker-compose up -d
-```
-
-### 3. Index Data
-
-```bash
-# Run indexing script (inside container or locally)
-docker-compose exec app python scripts/run_indexing.py
-```
+The router also detects **backward jumps** — if a teacher says "search for different LOs" during any stage, the router overrides and routes back to the Discovery Agent.
 
 ### 4. Access the API
 
 - **Swagger Docs**: http://localhost:8000/docs
 - **ReDoc**: http://localhost:8000/redoc
 - **Health Check**: http://localhost:8000/api/health
+- **Landing Page**: http://localhost:8000/
 
 ## API Usage
 
@@ -114,30 +115,16 @@ eventSource.addEventListener('done', () => {
 });
 ```
 
-### WebSocket
+## Human-in-the-Loop Checkpoints
 
-```javascript
-const ws = new WebSocket('ws://localhost:8000/api/answer/ws');
+Each agent enforces mandatory approval points:
 
-ws.onmessage = (event) => {
-    const data = JSON.parse(event.data);
-    if (data.type === 'content') {
-        console.log(data.text);
-    }
-};
+1. **LO Selection** (Discovery Agent): Teacher selects which LOs to assess
+2. **Chunk Approval** (Content Agent): Teacher approves/rejects retrieved textbook content
+3. **Question Approval** (Assessment Agent): Teacher approves/revises generated questions
+4. **Save Confirmation** (Assessment Agent): Teacher confirms before persisting to DB
 
-ws.send(JSON.stringify({ type: 'message', content: 'Hello!' }));
-```
-
-## Human-in-the-Loop Workflow
-
-The graph enforces mandatory checkpoints with `interrupt()`:
-
-1. **Chunk approval**: teacher approves/rejects retrieved source chunks  
-2. **Question approval**: teacher approves/revises generated questions  
-3. **Final save approval**: teacher confirms persistence to DB
-
-The agent does not proceed past these stages without explicit teacher input.
+No agent proceeds past these checkpoints without explicit teacher input.
 
 ## Project Structure
 
@@ -145,29 +132,35 @@ The agent does not proceed past these stages without explicit teacher input.
 teacher_agent/
 ├── app/
 │   ├── agent/
-│   │   ├── graph.py           # LangGraph state-machine graph + HITL
-│   │   └── tools/             # All agent tools
-│   │       ├── lo_discovery.py
-│   │       ├── chunk_retrieval.py
-│   │       ├── memory.py
-│   │       ├── assessment.py
-│   │       └── state_tools.py
+│   │   ├── graph.py              # LangGraph orchestrator (router + 4 agents)
+│   │   ├── prompts.py            # Focused prompts for each agent
+│   │   ├── utils.py              # Formatting helpers
+│   │   ├── state.py              # State schema
+│   │   ├── mongo_checkpointer.py # MongoDB checkpointer for LangGraph
+│   │   └── tools/
+│   │       ├── __init__.py       # Tool groups (DISCOVERY/CONTENT/ASSESSMENT_TOOLS)
+│   │       ├── lo_discovery.py   # LO search tools (semantic, domain, code)
+│   │       ├── chunk_retrieval.py# Textbook chunk retrieval + refinement
+│   │       ├── memory.py         # Past assessments, weak areas
+│   │       ├── assessment.py     # Question generation + validation
+│   │       └── state_tools.py    # Session state management (save/load/clear)
 │   ├── api/
 │   │   └── routes/
-│   │       ├── chat.py        # REST endpoint
-│   │       ├── chat_sse.py    # SSE endpoint
-│   │       └── websocket.py   # WebSocket endpoint
+│   │       ├── chat.py           # REST endpoint
+│   │       ├── chat_sse.py       # SSE endpoint
+│   │       └── websocket.py      # WebSocket endpoint
 │   ├── db/
-│   │   ├── mongodb.py         # MongoDB client + startup health check
-│   │   └── qdrant.py          # Qdrant client + startup health check
+│   │   ├── mongodb.py            # MongoDB client
+│   │   └── qdrant.py             # Qdrant client
 │   ├── services/
-│   │   ├── embeddings.py      # OpenAI embeddings
-│   │   └── llm.py             # OpenAI chat model
-│   └── config.py              # Settings
+│   │   ├── embeddings.py         # OpenAI embeddings
+│   │   └── llm.py                # OpenAI chat model
+│   └── config.py                 # Settings
 ├── scripts/
-│   ├── index_los.py           # Index learning outcomes
-│   ├── index_chunks.py        # Index book chunks
-│   └── run_indexing.py        # Run all indexing
+│   ├── index_los.py              # Index learning outcomes into Qdrant
+│   ├── index_chunks.py           # Index book chunks into Qdrant
+│   └── run_indexing.py           # Run all indexing
+├── static/                       # Frontend (landing page + chat UIs)
 ├── docker-compose.yml
 ├── Dockerfile
 └── requirements.txt
@@ -187,20 +180,10 @@ venv\Scripts\activate     # Windows
 pip install -r requirements.txt
 
 # Set environment variables
-export GROQ_API_KEY=your_key
+export OPENAI_API_KEY=your_key
 export MONGODB_URI=mongodb://localhost:27017
 export QDRANT_HOST=localhost
 ```
-
-### Run
-
-```bash
-# Start MongoDB and Qdrant (Docker)
-docker-compose up -d mongodb qdrant
-
-# Index data
-python scripts/run_indexing.py
-
 # Run app
 python main.py
 ```
