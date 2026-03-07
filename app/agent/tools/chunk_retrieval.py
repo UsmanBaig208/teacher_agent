@@ -43,7 +43,7 @@ async def _retrieve_chunks_for_single_lo(
         collection_name=settings.COLLECTION_BOOK_CHUNKS,
         query_vector=query_embedding,
         limit=max_chunks,
-        score_threshold=0.3,  # Minimum relevance threshold
+        score_threshold=0.5,  # Raised from 0.3 — only return genuinely relevant chunks
     )
     
     chunks = []
@@ -95,11 +95,17 @@ async def retrieve_chunks_for_lo(lo_code: str, max_chunks: int = 5) -> dict:
         
         if not chunks:
             return {
-                "success": True,
+                "success": False,
                 "lo_code": lo_code,
-                "message": "No relevant textbook content found for this learning outcome.",
+                "lo_description": lo.get("description"),
                 "chunks": [],
-                "suggestion": "The assessment can still be created using the learning outcome description."
+                "message": (
+                    f"No relevant textbook content found for LO '{lo_code}' "
+                    f"({lo.get('description', 'N/A')}) above the similarity threshold. "
+                    "The source material does not appear to cover this learning outcome. "
+                    "Inform the teacher that assessment generation cannot proceed without "
+                    "matching content — do NOT generate questions using external knowledge."
+                ),
             }
         
         return {
@@ -280,7 +286,7 @@ async def refine_chunk_search(
     rejection_reason: str,
     excluded_chunk_ids: list[str] | None = None,
     max_chunks: int = 5,
-    score_threshold: float = 0.25,
+    score_threshold: float = 0.4,
 ) -> dict:
     """
     Re-search for textbook content after the teacher rejected previous results.

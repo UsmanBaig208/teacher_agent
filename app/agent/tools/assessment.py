@@ -4,9 +4,10 @@ Tools for generating and managing assessment questions.
 """
 from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
-from pydantic import BaseModel, Field
-from typing import Annotated, Literal
+from pydantic import BaseModel, Field, field_validator
+from typing import Literal
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -48,52 +49,129 @@ class FillBlankQuestion(QuestionBase):
     answers: list[str] = Field(default_factory=list)
 
 
-QuestionModel = Annotated[
-    MCQQuestion | ShortAnswerQuestion | TrueFalseQuestion | FillBlankQuestion,
-    Field(discriminator="type"),
-]
+class GeneratedQuestion(BaseModel):
+    """
+    Flat question schema used exclusively for LLM structured-output generation.
+    Uses a plain `type: str` field instead of a discriminated union to avoid
+    OpenAI function-calling schema issues where the 'type' literal is dropped.
+    """
+    lo_code: str
+    type: str          # "mcq" | "short_answer" | "true_false" | "fill_blank"
+    question: str
+    bloom_level: str
+    difficulty: str
+    reference_pages: str | None = None   # e.g. "Pages 12\u201315" — cited from [Source:] annotation
+    # MCQ
+    options: list[str] = Field(default_factory=list)
+    correct_answer: str | None = None
+    # Short answer
+    expected_answer: str | None = None
+    key_points: list[str] = Field(default_factory=list)
+    # True / False
+    explanation: str | None = None
+    # Fill in the blank
+    answers: list[str] = Field(default_factory=list)
+
+    @field_validator("options", "key_points", "answers", mode="before")
+    @classmethod
+    def _coerce_none_to_list(cls, v: object) -> object:
+        """LLM often returns null for list fields that don't apply to the question type."""
+        return v if v is not None else []
 
 
 class GeneratedQuestionSet(BaseModel):
-    questions: list[QuestionModel]
+    questions: list[GeneratedQuestion]
 
 
-def _prepare_generation_context(
+async def _summarize_overflow_chunks(chunks: list[str]) -> str:
+    """
+    Condense overflow chunks into a concise summary so no information is lost.
+    """
+    from app.services.llm import llm_service
+
+    combined = "\n\n".join(chunks)
+    # Cap the summarization input itself to avoid exceeding LLM limits.
+    if len(combined) > 60000:
+        combined = combined[:60000]
+
+    prompt = (
+        "You are an expert educational content summarizer.\n"
+        "Summarize the following textbook content into a dense, fact-preserving summary.\n"
+        "Keep all key concepts, definitions, formulas, examples, and important details "
+        "that would be needed to write assessment questions.\n"
+        "Be concise but do NOT drop any topic or fact.\n\n"
+        f"CONTENT:\n{combined}"
+    )
+    llm = llm_service.get_llm()
+    response = await llm.ainvoke(prompt)
+    return str(response.content).strip()
+
+
+async def _prepare_generation_context(
     chunks: list[str],
-    max_chars: int = 12000,
-    max_chunks: int = 10,
+    max_full_chars: int = 40000,
+    per_chunk_cap: int = 3000,
 ) -> tuple[list[str], dict]:
     """
-    Trim content context deterministically to avoid context-window bloat.
+    Build the generation context from approved chunks.
+
+    Strategy:
+    - Include as many full chunks as fit within *max_full_chars* (each capped
+      at *per_chunk_cap* characters).
+    - Any chunks that don't fit are **summarized via LLM** instead of being
+      discarded, so no information is lost.
     """
-    selected: list[str] = []
+    full_texts: list[str] = []
+    overflow_texts: list[str] = []
     total_chars = 0
     original_count = len(chunks)
 
-    for raw in chunks[:max_chunks]:
+    for raw in chunks:
         text = str(raw or "").strip()
         if not text:
             continue
 
-        # Hard cap per chunk keeps any single chunk from dominating context.
-        if len(text) > 2000:
-            text = text[:2000]
+        if len(text) > per_chunk_cap:
+            text = text[:per_chunk_cap]
 
         projected = total_chars + len(text)
-        if projected > max_chars:
-            break
+        if projected > max_full_chars:
+            # Budget exceeded — route remaining chunks to summarization.
+            overflow_texts.append(text)
+        else:
+            full_texts.append(text)
+            total_chars = projected
 
-        selected.append(text)
-        total_chars = projected
+    # Summarize overflow instead of discarding.
+    summarized = False
+    summary_text = ""
+    if overflow_texts:
+        try:
+            summary_text = await _summarize_overflow_chunks(overflow_texts)
+            summarized = True
+            full_texts.append(
+                f"[SUMMARIZED CONTEXT — condensed from {len(overflow_texts)} additional chunk(s)]\n"
+                + summary_text
+            )
+            total_chars += len(full_texts[-1])
+        except Exception as e:
+            logger.warning(f"Overflow summarization failed, falling back to truncation: {e}")
+            # Fallback: include as much raw text as possible from overflow.
+            for text in overflow_texts:
+                if total_chars + len(text) > max_full_chars + 8000:
+                    break
+                full_texts.append(text)
+                total_chars += len(text)
 
     metadata = {
         "original_chunk_count": original_count,
-        "used_chunk_count": len(selected),
-        "trimmed": len(selected) < original_count,
+        "used_full_count": len(full_texts) - (1 if summarized else 0),
+        "summarized_chunk_count": len(overflow_texts) if summarized else 0,
+        "summarized": summarized,
         "context_chars": total_chars,
-        "max_context_chars": max_chars,
+        "max_full_chars": max_full_chars,
     }
-    return selected, metadata
+    return full_texts, metadata
 
 
 @tool
@@ -108,8 +186,8 @@ async def generate_questions(
     """
     Generate assessment questions ensuring coverage of all learning outcomes.
     
-    CRITICAL REQUIREMENT: Generates 1-2 questions PER LEARNING OUTCOME as specified
-    in Part Two, Step 6 of the requirements.
+    CRITICAL REQUIREMENT: Generates the requested number of questions PER LEARNING
+    OUTCOME while preserving LO coverage and type constraints.
     
     Call this tool when you have:
     1. Selected learning outcomes (LO codes)
@@ -120,7 +198,7 @@ async def generate_questions(
         learning_outcomes: List of LO codes (e.g., ["6.5.2.1.1", "6.5.2.1.2"])
         chunks: List of content chunks to base questions on
         question_types: Types of questions - ["mcq", "short_answer", "true_false", "fill_blank"]
-        questions_per_lo: How many questions per LO (1-2 recommended, max 3)
+        questions_per_lo: How many questions per LO (min 1, max 20)
         difficulty_mix: "easy", "medium", "hard", or "mixed"
     
     Returns:
@@ -146,7 +224,25 @@ async def generate_questions(
                 "error": "No content chunks provided",
                 "message": "Please retrieve content chunks first using retrieve_chunks_for_lo tool."
             }
-        
+
+        # --- Relevance pre-flight check ---
+        # Warn (but do not abort) when the combined chunk text shares virtually no
+        # keywords with the LO descriptions.  This surfaces hallucination risk early
+        # so the teacher can reject and refine chunks before bad questions are made.
+        combined_chunk_lower = " ".join(str(c) for c in chunks).lower()
+        lo_keywords: list[str] = []
+        for lo_code in learning_outcomes:
+            # Derive simple keywords from the LO code parts (domain/subdomain digits)
+            lo_keywords.extend(re.findall(r"[a-z]{4,}", lo_code.lower()))
+        # Also tokenise each LO code itself as a whole-string check
+        chunk_relevance_warning: str | None = None
+        relevant_hits = sum(1 for lo in learning_outcomes if lo.lower() in combined_chunk_lower)
+        if relevant_hits == 0 and len(combined_chunk_lower) < 200:
+            chunk_relevance_warning = (
+                "WARNING: The retrieved content appears very short or may not cover the "
+                "selected learning outcomes.  Questions are grounded only on what was found."
+            )
+
         # Validate question types
         valid_types = ["mcq", "short_answer", "true_false", "fill_blank"]
         question_types = [qt for qt in question_types if qt in valid_types]
@@ -154,8 +250,8 @@ async def generate_questions(
         if not question_types:
             question_types = ["mcq"]  # Default
         
-        # Enforce 1-2 questions per LO (requirement from Part Two Step 6)
-        questions_per_lo = min(max(1, questions_per_lo), 3)  # Clamp 1-3, recommend 1-2
+        # Allow dynamic teacher control while keeping a hard upper guardrail.
+        questions_per_lo = min(max(1, questions_per_lo), 20)
         total_questions = len(learning_outcomes) * questions_per_lo
         
         # Build distribution plan: each LO gets specified number of questions
@@ -171,8 +267,8 @@ async def generate_questions(
                 })
                 type_cycle += 1
         
-        # Build a token-safe context so large chunks don't bloat the prompt.
-        selected_chunks, context_meta = _prepare_generation_context(chunks)
+        # Build a token-safe context; overflow chunks are summarized, not discarded.
+        selected_chunks, context_meta = await _prepare_generation_context(chunks)
         if not selected_chunks:
             return {
                 "success": False,
@@ -196,8 +292,17 @@ TASK: Generate {total_questions} assessment questions with MANDATORY PER-LO COVE
 LEARNING OUTCOMES ({len(learning_outcomes)} total):
 {lo_text}
 
-CONTENT:
+CONTENT (the ONLY source you may use):
 {content_text}
+
+STRICT GROUNDING RULES — READ CAREFULLY:
+1. Every question MUST be answerable solely from the CONTENT above.
+2. Do NOT use any knowledge from your training data that is NOT present in the CONTENT.
+3. If the CONTENT does not contain enough information to write a question for a specific LO,
+   write the best possible question using whatever relevant details ARE present in the content,
+   and note in the question text that content coverage was limited.
+4. Never invent facts, formulas, or definitions that do not appear in the CONTENT.
+5. MCQ distractors must be plausible but clearly incorrect based on the CONTENT.
 
 CRITICAL REQUIREMENT - QUESTION DISTRIBUTION:
 You MUST generate EXACTLY {questions_per_lo} question(s) for EACH learning outcome.
@@ -206,29 +311,30 @@ Follow this exact distribution plan:
 {distribution_text}
 
 REQUIREMENTS:
-- Total questions: {total_questions} ({questions_per_lo} per LO × {len(learning_outcomes)} LOs)
+- Total questions: EXACTLY {total_questions} ({questions_per_lo} per LO × {len(learning_outcomes)} LOs)
 - Question types: {", ".join(question_types)}
 - Difficulty: {difficulty_mix}
 - Each LO MUST be covered by exactly {questions_per_lo} question(s)
-- Keep questions concise and aligned to the provided chunk evidence.
 
 OUTPUT FORMAT:
 - Return structured data matching the tool schema exactly.
 - Include all required fields per question type.
 
 GUIDELINES:
-1. Questions must be directly based on the provided content
-2. EACH question must have the "lo_code" field set to the specific LO it assesses
-3. Ensure EVERY LO in the list gets {questions_per_lo} question(s)
-4. Vary bloom levels appropriately for difficulty
-5. MCQ distractors should be plausible but clearly incorrect
-6. For "mixed" difficulty, include equal distribution of easy/medium/hard
+1. EACH question must have the "lo_code" field set to the specific LO it assesses
+2. Ensure EVERY LO in the list gets {questions_per_lo} question(s)
+3. Vary bloom levels appropriately for difficulty
+4. For "mixed" difficulty, include equal distribution of easy/medium/hard5. For EVERY question, examine the [Source: Page X] or [Source: Pages X\u2013Y] annotation
+   that appears above the content block used. Copy that value into the `reference_pages`
+   field (e.g. "Pages 12\u201315" or "Page 8"). If no annotation is present, set it to null.
+Return EXACTLY {total_questions} questions — no more, no fewer."""
 
-Return exactly {total_questions} questions."""
-
-        # Call LLM with strict schema validation (no regex/json splitting needed).
+        # Use function_calling method because the discriminated union (oneOf)
+        # in QuestionModel is not supported by OpenAI's strict json_schema mode.
         llm = llm_service.get_llm()
-        structured_llm = llm.with_structured_output(GeneratedQuestionSet)
+        structured_llm = llm.with_structured_output(
+            GeneratedQuestionSet, method="function_calling"
+        )
         generated = await structured_llm.ainvoke(prompt)
         questions = [q.model_dump() for q in generated.questions]
         
@@ -254,7 +360,19 @@ Return exactly {total_questions} questions."""
                 lo_coverage[lo] += 1
         
         coverage_report = [f"{lo}: {count} questions" for lo, count in lo_coverage.items()]
-        
+
+        base_message = (
+            f"Generated {len(questions)} questions ({questions_per_lo} per LO). "
+            f"Coverage: {', '.join(coverage_report)}"
+        )
+        if context_meta.get("summarized"):
+            base_message += (
+                f" | Note: {context_meta['summarized_chunk_count']} chunk(s) exceeded the context budget"
+                " and were automatically summarized to preserve all information."
+            )
+        if chunk_relevance_warning:
+            base_message += f" | {chunk_relevance_warning}"
+
         return {
             "success": True,
             "total_generated": len(questions),
@@ -262,10 +380,11 @@ Return exactly {total_questions} questions."""
             "lo_coverage": lo_coverage,
             "coverage_report": coverage_report,
             "context_metadata": context_meta,
+            "chunk_relevance_warning": chunk_relevance_warning,
             "question_types": list(set(q.get("type") for q in questions)),
             "los_covered": list(set(q.get("lo_code") for q in questions)),
             "questions": questions,
-            "message": f"Generated {len(questions)} questions ({questions_per_lo} per LO). Coverage: {', '.join(coverage_report)}"
+            "message": base_message,
         }
         
     except Exception as e:

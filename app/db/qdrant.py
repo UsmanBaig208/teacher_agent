@@ -18,11 +18,25 @@ class QdrantService:
     """Service for Qdrant vector database operations."""
     
     def __init__(self):
-        self.client = QdrantClient(
-            host=settings.QDRANT_HOST,
-            port=settings.QDRANT_PORT,
-            api_key=settings.QDRANT_API_KEY if settings.QDRANT_API_KEY else None,
-        )
+        api_key = settings.QDRANT_API_KEY if settings.QDRANT_API_KEY else None
+        host = (settings.QDRANT_HOST or "").strip()
+        url = (settings.QDRANT_URL or "").strip()
+
+        # Support both local host/port and cloud URL-based configuration.
+        if not url and host.startswith(("http://", "https://")):
+            url = host
+
+        if url:
+            self.client = QdrantClient(
+                url=url,
+                api_key=api_key,
+            )
+        else:
+            self.client = QdrantClient(
+                host=host,
+                port=settings.QDRANT_PORT,
+                api_key=api_key,
+            )
         self.embedding_dim = settings.EMBEDDING_DIMENSION  # Use dimension from config
     
     def ensure_collection(self, collection_name: str, recreate: bool = False):
