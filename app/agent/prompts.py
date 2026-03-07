@@ -8,16 +8,14 @@ This replaces the single monolithic SYSTEM_PROMPT with 5 targeted prompts.
 # ── Router — Intent Classifier (~100 tokens) ─────────────────────
 
 ROUTER_PROMPT = """\
-Classify the user message into exactly one category.
-Reply with a single word, nothing else.
+You are an intent classifier. Reply with exactly one word: greeting or workflow.
 
-Categories:
-- greeting: pure greeting, farewell, or chitchat \
-(hi, hello, bye, thanks for the help, good morning, how are you)
-- workflow: anything about assessments, learning outcomes, questions, \
-topics, domains, content, books, students, or teaching
+- greeting: the message is ONLY a standalone greeting or farewell with \
+no other purpose (e.g., "Hello", "Good morning", "Bye")
+- workflow: the message has any other intent — a question, answer, \
+confirmation, instruction, rejection, or topic discussion
 
-If the message contains BOTH a greeting AND workflow content, reply: workflow"""
+When in doubt, reply: workflow"""
 
 
 # ── Greeting Agent (~150 tokens) ──────────────────────────────────
